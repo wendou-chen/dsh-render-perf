@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-11-03
+
+### Fixed
+- DSH 0.2.1-rc.5（patchReload=live）同一条 insert 被 apply 两次：第二次注册 exact 资产路由抛 "webserver: duplicate exact route"，导致整条插件启动失败。改为同步注册 + 模块级幂等守卫，重复 apply 直接复用首个路由。
+- 新增 engines.dsh: ">=0.2.1-rc.2 <0.3.0"，避免 rc.3+ 兼容性门禁跳过。
+
+### Verified (rc.5)
+- 前端 bundle 补丁命中 a2 函数，资产响应含 __DSH_RENDER_PERF__；打开公式密集会话 miss=410，切走再切回 miss +0、hit +888（零重复编译）。
+- 边界：Desktop 走 dsh-app:// 自定义协议、不经 webserver，本插件缓存仅在 Web 生效；桌面端请用 dsh-web-enhancements 的「长会话渲染优化」（content-visibility）。
+
 ## [0.1.0] - 2026-09-16
 
 ### Added

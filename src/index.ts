@@ -24,6 +24,12 @@ import { injectStyles, STYLE_ID } from './styles.js'
 /** 稳定插件名。 */
 export const name = '@dsh-external/dsh-render-perf'
 
+/** 当前由本模块接管的资产路由 disposer（幂等守卫，避免 live reload 重复注册）。 */
+let activeRouteDispose: (() => void) | null = null
+
+/** 当前已注册的资产路由路径（apply 阶段同步守卫）。 */
+let activeRoutePath: string | null = null
+
 /** 需要 webServer 服务就绪后才 apply。 */
 export const inject = ['webServer']
 
@@ -198,11 +204,34 @@ export function apply(ctx: any, config: Partial<ConfigShape> = {}): void {
     }
   }
 
-  ctx.effect(() => {
-    const dispose = ctx.webServer.register({ kind: 'exact', path: routePath, handler })
+  // DSH 0.2.1-rc.5 在 patchReload=live 时会把同一条 patch insert 应用两次（apply 被调用两次）。
+  // 同步注册路由 + 模块级守卫：第一个 fiber 接管，第二个 AI 直接跳过，避免 duplicate exact route。
+  if (activeRoutePath === routePath) {
+    logger.info?.('[dsh-render-perf] 路由已由前一次 apply 接管，跳过重复注册: ' + routePath)
+    return
+  }
+  let disposeRoute: (() => void) | null = null
+  try {
+    disposeRoute = ctx.webServer.register({ kind: 'exact', path: routePath, handler })
+    activeRoutePath = routePath
+    activeRouteDispose = disposeRoute
     logger.info?.('[dsh-render-perf] 已接管 ' + routePath + '（dist: ' + distDir + '）')
+  } catch (error) {
+    if (String(error).includes('duplicate exact route')) {
+      logger.info?.('[dsh-render-perf] 路由已被占用，跳过: ' + routePath)
+      activeRoutePath = routePath
+      return
+    }
+    throw error
+  }
+
+  ctx.effect(() => {
     return () => {
-      dispose()
+      if (activeRouteDispose === disposeRoute) {
+        activeRouteDispose = null
+        activeRoutePath = null
+      }
+      disposeRoute?.()
       logger.info?.('[dsh-render-perf] 已释放 ' + routePath)
     }
   }, 'dsh-render-perf: patched frontend asset route')
