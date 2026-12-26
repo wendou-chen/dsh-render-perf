@@ -1,21 +1,23 @@
 # ⚡ DSH 渲染性能治理 (dsh-render-perf)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![DSH Compatibility](https://img.shields.io/badge/DSH-Web%20(0.2.1--rc.5)-green.svg)](https://github.com/deepseek-ai/deepseek-harness)
+[![DSH Web](https://img.shields.io/badge/DSH%20Web-0.2.1--rc.5-green.svg)](https://github.com/deepseek-ai/deepseek-harness)
+[![DSH Desktop](https://img.shields.io/badge/DSH%20Desktop-0.3.0--rc.5-green.svg)](https://github.com/deepseek-ai/deepseek-harness)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-blue.svg)](https://www.typescriptlang.org/)
 [![Bundled with tsdown](https://img.shields.io/badge/Bundler-tsdown%20(Rolldown)-orange.svg)](https://github.com/sxzz/tsdown)
 [![Cordis Microkernel](https://img.shields.io/badge/Architecture-Cordis%20Fiber-purple.svg)](https://cordis.moe/)
 
-**`dsh-render-perf`** 是专为 **DeepSeek Harness (DSH)** Web 端打造的**公式渲染性能治理插件**。
+**`dsh-render-perf`** 是专为 **DeepSeek Harness (DSH)** **Web 端**与**桌面端（DeepSeek Harness app）**打造的**公式渲染性能治理插件**。
 
 它解决两个非常具体的痛点：
 
 1. **公式密集的长会话（考研数学、论文推导、竞赛题解）每次点击切换都要卡上十几甚至几十秒**；
 2. **流式输出期间公式不实时渲染**——回答一个字一个字输出时 `$...$` / `$$...$$` / `\(...\)` / `\[...\]`
-   只能看到 LaTeX 源码，要等消息流结束才突然变成公式（v0.2.0 修复）。
+   只能看到 LaTeX 源码，要等消息流结束才突然变成公式（v0.2.0 修复 Web 端，v0.3.0 适配桌面端）。
 
 插件在**不修改 DSH 安装目录任何一个字节**的前提下，运行时给前端数学渲染函数注入结果缓存、
-让流式增量解析器对齐完整解析器的数学扩展，并把滚动视口外的消息块移出渲染流水线。
+让流式增量解析器对齐完整解析器的数学扩展（Web 端拦截 `/assets/index-*.js`，桌面端拦截
+`clientModules` 的 `/plugins/` 组合包），并把滚动视口外的消息块移出渲染流水线（Web 端）。
 
 ---
 
@@ -63,27 +65,31 @@ function ks(t,r){let i;try{i=G4.renderToString(t,{displayMode:r,throwOnError:!0}
 - 命中时 **KaTeX 编译、DOMParser 解析、递归 React 元素构造三件事全部跳过**；
 - 资产名从 `dist/index.html` **实时解析**，DSH 升级更换 hash 后自动适配。
 
-### 2. ⚡ 流式输出实时公式渲染（v0.2.0 · host 端）
+### 2. ⚡ 流式输出实时公式渲染（v0.2.0 Web / v0.3.0 桌面端 · host 端）
 
-- **问题**：DSH Web 流式输出时走增量 markdown 解析器（只重解析末尾 2 个顶层节点），
-  但该解析器的工厂只挂了 GFM 扩展，**漏挂了数学语法扩展与 math mdast 扩展**；
+- **问题**：流式输出时走增量 markdown 解析器（只重解析末尾若干顶层节点），
+  但两端该解析器的工厂都只挂了 GFM 扩展，**漏挂了数学语法扩展与 math mdast 扩展**；
   于是流式期间 `$...$`、`$$...$$`、`\(...\)`、`\[...\]` 全部退化为普通文本，
-  直到消息流结束切到完整解析器（`qF`）才产出 `math` / `inlineMath` 节点交给 KaTeX。
-- **修复**：结构化定位「扩展列表为严格包含关系」的流式/完整解析器工厂对（不硬编码压缩名），
-  把唯一一处增量解析器构造调用点的参数从流式工厂换成完整工厂
-  （当前 dsh 0.2.1-rc.5：`new LF(rw)` → `new LF(qF)`，等长替换 2 字符）；
+  直到消息流结束切到完整解析器（Web：`qF`；桌面端：`parseGfmWithMath`）才产出 `math` / `inlineMath` 节点交给 KaTeX。
+- **修复**：结构化定位「扩展列表为超集」的流式/完整解析器工厂对（不硬编码压缩名），
+  把唯一一处增量解析器构造调用点的参数从流式工厂换成完整工厂：
+  - **DSH Web 0.2.1-rc.5**：index bundle 中 `new LF(rw)` → `new LF(qF)`（等长替换 2 字符，经 `/assets/index-*.js` exact 路由注入）；
+  - **DSH 桌面端 0.3.0-rc.5**（DeepSeek Harness app）：`@deepseek-ai/dsh-client-ui-primitives` 的
+    `new IncrementalMarkdownParser(parseGfm)` → `new IncrementalMarkdownParser(parseGfmWithMath)`，
+    经 `clientModules` 组合包 `/plugins/` 前缀路由注入。
 - **效果**：流式期间与完成态使用**同一套数学扩展配置**，公式随输出实时渲染；
   不改流式解析器自身定义，`extractMarkdownPlainText` 等其它消费者不受影响；
 - **范围**：不放开 ```` ```math ```` 围栏代码块的 `streaming` 守卫，流式期间仍按代码块显示，
   消息流结束后再渲染为公式（详见下方「已知边界」）。
 
-### 3. 👁️ 视口外渲染跳过（降本 · 双端）
+### 3. 👁️ 视口外渲染跳过（降本 · Web 端）
 
 - 对 `[data-chat-turn][data-chat-flow-key]` 应用 `content-visibility: auto` + `contain-intrinsic-size: auto 1200px`；
 - 滚动视口外的 turn **不参与样式计算、布局、绘制与合成**，直接缓解 GPU 与显存压力；
-- `contain-intrinsic-size` 用 `auto` 关键字记住上次实测尺寸，**滚动条零跳动**（实测 `scrollTop` 漂移 0 px）。
+- `contain-intrinsic-size` 用 `auto` 关键字记住上次实测尺寸，**滚动条零跳动**（实测 `scrollTop` 漂移 0 px）；
+- 桌面端自带虚拟化滚动，本轮不注入该样式（见「已知边界」）。
 
-### 4. 📊 设置中心实时诊断面板（client 端）
+### 4. 📊 设置中心实时诊断面板（client 端 · 仅 Web 0.2.x）
 
 设置 → 插件 → 搜索 `render-perf` 即可展开，实时显示：
 
@@ -91,6 +97,9 @@ function ks(t,r){let i;try{i=G4.renderToString(t,{displayMode:r,throwOnError:!0}
 - 缓存条目 / 上限
 - 视口外渲染跳过是否启用
 - 当前页面公式数与 DOM 节点数
+
+桌面端 0.3+ 的 `slots.register(options, component)` 是双参新接口，旧单参诊断面板不兼容，
+客户端会检测并跳过注册（不阻断启动）。
 
 **判读方法**：切换会话时 `misses` 不应增长，`hits` 持续增加即为缓存生效。也可在控制台直接读：
 
@@ -110,7 +119,7 @@ __DSH_RENDER_PERF__   // { hits, misses, max, patched, mode, streamMath, cache }
 ### 6. 🔒 零侵入安装
 
 - **不修改 `node_modules` 里任何文件**，只在 HTTP 响应流里做文章；
-- **不写 profile patch、不重启进程**（配合超级注入器热加载）；
+- Web 端可不写 profile patch、配合超级注入器热加载；桌面端在 profile 的 `cordis.patch.yml` 加入插件条目后重启 DeepSeek Harness 装配；
 - 随插件卸载，一切回到原样。
 
 ---
@@ -162,38 +171,43 @@ dev_inject_plugin(dir: "D:/dsh-render-perf")
 
 注入后**硬刷新一次浏览器页面**（`Ctrl+Shift+R`），使新资产与样式生效。
 
-### 方式二：手动配置 Profile 装配（冷启动方式）
+### 方式二：Profile 手动装配（Web 端 / 桌面端通用）
 
-1. 在 `~/.dsh/profiles/web/package.json`（或 `desktop` Profile）的 `dependencies` 中添加软链接：
+1. 在对应 Profile 的 `node_modules/@dsh-external/` 下建立 Windows Junction：
+
+   ```powershell
+   # Web 端（~/.dsh/profiles/web）
+   cmd /c mklink /J "C:\Users\<YourUser>\.dsh\profiles\web\node_modules\@dsh-external\dsh-render-perf" "D:\dsh-render-perf"
+
+   # 桌面端（DeepSeek Harness app，~/.dsh/profiles/desktop）
+   cmd /c mklink /J "C:\Users\<YourUser>\.dsh\profiles\desktop\node_modules\@dsh-external\dsh-render-perf" "D:\dsh-render-perf"
+   ```
+
+2. 在对应 Profile 的 `cordis.patch.yml` 末尾追加（先备份原文件）：
+
+   ```yaml
+   - insert:
+       - id: ext-render-perf
+         name: '@dsh-external/dsh-render-perf'
+   ```
+
+   如需在 `package.json` 的 `dependencies` 中留档（可选）：
 
    ```json
    {
      "dependencies": {
        "@dsh-external/dsh-render-perf": "link:D:/dsh-render-perf"
-     },
-     "dsh": {
-       "bundles": [
-         "@dsh-external/dsh-render-perf"
-       ]
      }
    }
    ```
 
-2. 在对应 Profile 的 `node_modules/` 下建立软链接（Windows Junction）：
-
-   ```powershell
-   cmd /c mklink /J "C:\Users\<YourUser>\.dsh\profiles\web\node_modules\@dsh-external\dsh-render-perf" "D:\dsh-render-perf"
-   ```
-
-3. 启动或重启 DSH 服务即可生效。
+3. 重启 DSH 服务（桌面端即重启 DeepSeek Harness app）即可生效。
+   桌面端正常日志可见 `[dsh-render-perf] 已接管桌面端 /plugins/ 前缀路由`。
 
 ### 卸载
 
-```powershell
-dev_uninject_plugin(match: "dsh-render-perf")
-```
-
-卸载后刷新页面即回到原始未打补丁的前端。
+- **Web 端**：`dev_uninject_plugin(match: "dsh-render-perf")`，或从 `cordis.patch.yml` 删除 `ext-render-perf` 条目；卸载后刷新页面即回到原始未打补丁的前端。
+- **桌面端**：从桌面 profile 的 `cordis.patch.yml` 删除 `ext-render-perf` 条目（可同时移除 Junction），重启 DeepSeek Harness。
 
 ---
 
@@ -256,7 +270,7 @@ function ks(t, r) {
 
 ### 补丁二：流式实时公式渲染（只换构造参数）
 
-dsh 0.2.1-rc.5 的真实 bundle 里，流式解析器工厂与完整解析器工厂结构同构、扩展列表为前缀关系：
+Web 0.2.1-rc.5 的 index bundle 里，流式解析器工厂与完整解析器工厂结构同构、扩展列表为前缀关系：
 
 ```js
 // 流式：只有 GFM 扩展
@@ -269,13 +283,45 @@ var vU = class { parser = new LF(rw); ... }   // 补丁前：流式期间没有 
 var vU = class { parser = new LF(qF); ... }   // 补丁后：与完成态同一解析器
 ```
 
+桌面端 0.3.0-rc.5 的 `@deepseek-ai/dsh-client-ui-primitives` 是同一结构的非压缩写法：
+
+```js
+function parseGfm(text){return recoverLocalImages(fromMarkdown(text,{extensions:[gfm(gfmOptions),cjkFriendlyStrong()],mdastExtensions:[gfmFromMarkdown(),windowsPathDestinations()]}),text)}
+function parseGfmWithMath(text){return recoverLocalImages(fromMarkdown(text,{extensions:[gfm(gfmOptions),cjkFriendlyStrong(),math(text)],mdastExtensions:[gfmFromMarkdown(),mathFromMarkdown(),windowsPathDestinations()]}),text)}
+// StreamingRenderer：parser = new IncrementalMarkdownParser(parseGfm)  → parseGfmWithMath
+```
+
 - 补丁按**结构锚点**扫描解析器工厂（`function NAME(ARG){return OUTER(INNER(ARG,{extensions:[...],mdastExtensions:[...]}),ARG)}`），
-  严格校验 options 形态，要求完整工厂的 `extensions` 严格更长、两个列表逐项前缀且完整候选唯一；
+  严格校验 options 形态，要求完整工厂的 `extensions` 与 `mdastExtensions` 均为流式工厂的**多重子集**、
+  总项数严格更多且完整候选唯一（`isListSubset`，不要求顺序，兼容 Web 0.2.x 的前缀形态与桌面端把 `mathFromMarkdown()` 插在中间的形态）；
 - 只对唯一一处 `new <Class>(<流式工厂>)` 的括号内参数名做替换（等长替换，不改流式工厂定义）；
 - 若 `new <Class>(<完整工厂>)` 已存在则视为幂等命中；锚点/配对/引用不满足时**原样返回**，
   `PatchResult` 通过 `streamApplied` / `streamReason` / `streamParser` / `fullParser` 留痕；
 - 不改流式解析器自身定义：它还被 `extractMarkdownPlainText` 复用，纯文本转换不认识 `math` 节点会丢公式内容；
 - 不触碰代码块渲染器的 `!streaming && lang==="math"` 守卫（```` ```math ```` 围栏流式期间仍按代码块显示）。
+
+### 桌面端（dsh 0.3.x）是怎么接进去的
+
+Electron 主进程按 `dsh-app://app/` 协议直出 `dsh-web-frontend/dist` 的 index 与 assets，
+所以 Web 端的 `/assets/index-*.js` exact 路由在桌面端不生效。桌面端的客户端代码由
+`dsh-client-modules`（服务名 `clientModules`）按 batch 组装成
+`/plugins/??<id1>/client.js,<id2>/client.js&rev=<hash>` 组合包经 Host `webServer` 下发，
+而 `webServer` 先匹配 exact、再按**最长前缀**匹配路由：
+
+```
+dsh-app://app/plugins/??...          （渲染器加载组合包）
+  → Electron 转发到本地 Host webserver
+  → 本插件注册的 prefix '/plugins/'（比内建 '/plugins' 长 1）优先命中
+  → cm.fetchBundle(request) 取原始组合包
+  → URL 解码含 dsh-client-ui-primitives/client.js 时才读取正文并 applyStreamMathPatch
+  → 返回改写后的 Response（删除 content-length；cache-control 由桌面主进程强制 no-store）
+```
+
+- 仅当 `clientModules.graph().batches` 中存在含 `@deepseek-ai/dsh-client-ui-primitives` 的 batch 才注册路由；
+- 其余 `/plugins/??...` 组合包原样委托 `fetchBundle`；补丁未命中/失败/异常时回退原样响应，绝不打断客户端加载；
+- 桌面 Host 进程通过 `process.argv` 命中 `dsh-desktop-host/lib/index.js` 识别，此时不注册 Web 的 exact 资产路由、
+  不调用 `tapIndex` 注入样式（避免干扰桌面端虚拟滚动）；
+- `duplicate prefix route` 按幂等处理（live reload 重复 apply），路由通过 `inner.effect` 随插件 fiber 卸载释放。
 
 ### 为什么不做「让渲染进程常驻后台」
 
@@ -312,16 +358,24 @@ var vU = class { parser = new LF(qF); ... }   // 补丁后：与完成态同一�
   - **```` ```math ```` 围栏代码块**：未放开 `streaming` 守卫，流式期间仍按代码块显示，消息流结束后才渲染为公式；
   - **单美元 `$` 边界**：`singleDollarTextMath` 默认开启（完成态既有行为），如 `$HOME`、`$5 到 $10` 会被判为行内数学，非本补丁引入；
   - **超长公式性能**：正在增长的公式每 token 触发一次 KaTeX 编译（缓存键随 LaTeX 变化），中间态条目受 20000 上限逐出；公式节点冻结后不再重渲染。
-- **仅适用于 DSH Web 端**：Electron 桌面端走 `file://` 协议而非 webserver，路由拦截不生效，需要另做本地文件注入方案。
+- **桌面端（DeepSeek Harness app，dsh 0.3.x）的适用边界**：
+  - 流式实时公式渲染已通过 `clientModules` 的 `/plugins/` 前缀路由生效（`parseGfm → parseGfmWithMath`）；
+  - **公式结果缓存补丁（a2）尚未适配桌面端**：桌面端渲染函数 `renderTexToReact` 写法不同（模板字面量 + `(0, react_jsx_runtime.jsx)`），
+    不命中现有 `ks` 锚点，桌面端仅流式实时公式补丁生效；
+  - **视口外渲染跳过样式未注入**：桌面端自带虚拟滚动，本轮不注入 `content-visibility` 规则；
+  - **诊断面板不注册**：桌面端 0.3+ 的 `slots.register(options, component)` 为双参新接口，旧单参诊断面板不兼容而自动跳过（仅 Web 可用）；
+  - **需要重启 DeepSeek Harness**：桌面 Host 是 Electron 子进程，新装或升级插件后需重启 app，不支持浏览器式热刷新；
+  - **`dsh-render-perf` 需在桌面 profile 手动装配**（见上方安装指南方式二）。
 - **DSH 升级后**：若上游改了渲染函数写法导致补丁失配，插件会告警并**原样返回未打补丁的产物**（页面正常，只是没有优化）。升级后建议跑一次自检：
 
   ```powershell
-  node scripts/verify-patch.mjs --mode=element   # element 模式（含流式补丁断言）
-  node scripts/verify-patch.mjs --mode=html      # html 模式
+  node scripts/verify-patch.mjs --mode=element   # Web：element 模式（含流式补丁断言）
+  node scripts/verify-patch.mjs --mode=html      # Web：html 模式
   ```
 
   自检输出需同时满足 `applied: true`、`stream: true`、`stream checks: leftoverRefs=0 fullRefs=1 streamDefKept=true`、
   `idempotent: true` 与 `stream idempotent: true`，退出码 0 才算通过（1=补丁未应用/流式断言失败，2=未探测到 bundle）。
+  桌面端组合包可用 `applyStreamMathPatch` 单独校验（见 `research/probes/probe_desktop_stream_patch.mjs`）。
 
 - **本插件是运行时补丁，不是官方方案**：上游若在 `ks()` 层实现缓存或改用虚拟滚动，本插件即可退役。如果你在用 DSH，欢迎顺手给上游提一个 issue。
 
@@ -342,11 +396,11 @@ dsh-render-perf/
 ├── research/
 │   └── probes/               # 诊断/验收探针（不随插件发布）
 └── src/
-    ├── index.ts              # Host 侧入口：dist 探测 + exact 路由 + Config 契约
+    ├── index.ts              # Host 侧入口：Web 资产 exact 路由 + 桌面端 clientModules /plugins/ 前缀路由 + Config 契约
     ├── patch.ts              # 补丁引擎：公式缓存 + 流式实时公式渲染 + element/html 双模式 + fail-safe
-    ├── styles.ts             # 视口渲染跳过样式与 index.html 幂等注入
+    ├── styles.ts             # 视口渲染跳过样式与 index.html 幂等注入（Web）
     └── client/
-        └── index.ts          # Client 侧：设置中心「渲染性能」诊断面板
+        └── index.ts          # Client 侧：设置中心「渲染性能」诊断面板（Web 0.2.x；桌面 0.3+ 自动跳过）
 ```
 
 ---

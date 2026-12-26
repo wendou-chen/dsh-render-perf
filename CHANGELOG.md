@@ -5,6 +5,86 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-27
+
+### Added
+
+- **DeepSeek Harness 桌面端（dsh 0.3.0-rc.5）流式实时公式渲染**：桌面端流式输出期间
+  `$$...$$`（含块级与同行）、`$...$`、`\(...\)`、`\[...\]` 随 token 实时渲染，不再等消息流结束。
+- **桌面端适配 host 端路由**：桌面 Host 进程不再尝试注册 Web 的 `/assets/index-*.js` exact 路由
+  与 `tapIndex` 样式，改为检测桌面 Host 进程后走 `clientModules` 组合包拦截路径。
+
+### 根因（Diagnosis · 桌面端 0.3.0-rc.5）
+
+- 桌面端前端不是单个 `/assets/index-*.js`，而是 Electron 主进程按 `dsh-app://app/` 协议直出
+  `dsh-web-frontend/dist`；客户端代码由 `dsh-client-modules` 以 `/plugins/??<id>/client.js,...,&rev=<hash>`
+  组合包经 Host 的 `webServer` 下发。
+- 公式渲染器位于组合包内的 `@deepseek-ai/dsh-client-ui-primitives`（`lib/client.js`）：
+  - `parseGfm(text)`：`extensions: [gfm(gfmOptions), cjkFriendlyStrong()]`，
+    `mdastExtensions: [gfmFromMarkdown(), windowsPathDestinations()]`；
+  - `parseGfmWithMath(text)`：在 `extensions` 追加 `math(text)`、在 `mdastExtensions` **中间插入**
+    `mathFromMarkdown()`；
+  - `StreamingRenderer` 内唯一一处 `new IncrementalMarkdownParser(parseGfm)` —— 流式期间漏挂数学扩展，
+    所以公式退化为纯文本；`renderSettled` 用 `parseGfmWithMath`；`extractMarkdownPlainText` 用 `parseGfm`。
+- Web 0.2.x 的 `mdastExtensions` 是前缀包含（`[l7()]` ⊂ `[l7(), $b()]`），桌面端 0.3.x 的
+  `mathFromMarkdown()` 插在中间（`[gfmFromMarkdown(), windowsPathDestinations()]` →
+  `[gfmFromMarkdown(), mathFromMarkdown(), windowsPathDestinations()]`），旧的「逐项前缀」配对规则会漏配。
+
+### 实现（Implementation）
+
+- **`src/patch.ts`**：
+  - 工厂配对由「逐项前缀」放宽为「多重子集 + 总项数严格更多」（`isListSubset`，按出现次数计数），
+    同时兼容 Web 0.2.x 前缀形态与桌面端 0.3.x 中间插入形态；其余锚点、fail-safe 与幂等规则不变。
+  - 仍不硬编码压缩名；桌面端 `parseGfm` / `parseGfmWithMath` / `IncrementalMarkdownParser` 均从原文捕获。
+- **`src/index.ts`**：
+  - 新增 `isDesktopHostProcess()`（`process.argv` 匹配 `dsh-desktop-host/lib/index.js`）与
+    `installDesktopClientPatch(ctx, logger)`：
+    - `ctx.inject(['clientModules'])`，读取 `cm.graph().batches`，仅当某 batch 含
+      `@deepseek-ai/dsh-client-ui-primitives` 时启用；
+    - 注册 `inner.webServer.register({ kind: 'prefix', path: '/plugins/', auth: 'anonymous', resource })`：
+      `webServer` 最长前缀优先，`/plugins/` 比内建 `/plugins` 更具体，可抢占 `dsh-app://app/plugins/??...` 转发到
+      Host 的请求；
+    - `resource` 先 `cm.fetchBundle(request)` 拿原响应；仅当 `decodeURIComponent(request.url)` 含
+      `dsh-client-ui-primitives/client.js` 时读取文本并 `applyStreamMathPatch`；改写成功返回新 Response
+      （删除 `content-length`），未命中/失败/异常原样返回文本，其他组合包直接委托原响应；
+    - `duplicate prefix route` 视为已接管（幂等），`inner.effect` 卸载时释放路由并复位模块级守卫；
+    - 桌面模式跳过 Web 的 exact 资产路由与 `tapIndex` 样式注入，不触碰桌面虚拟滚动。
+- **`src/client/index.ts`**：桌面端 0.3+ 的 `slots.register(options, component)` 为双参新接口，
+  诊断面板按旧单参接口编写不兼容；增加能力检测与异常兜底，不兼容时跳过注册，不阻断客户端启动。
+- **`package.json`**：版本 `0.2.0` → `0.3.0`；`engines.dsh` 由 `>=0.2.1-rc.2 <0.3.0` 放宽为
+  `>=0.2.1-rc.2 <0.4.0`（避免 0.3.0-rc.5 被兼容性门禁跳过）。
+- **自检探针**（`research/`，不随仓库分发）：`probe_desktop_stream_patch.mjs` 覆盖真实 primitives
+  client 与 17MB 组合包模拟、改名合成、node --check、幂等与反例。
+
+### Verified (desktop 0.3.0-rc.5 / web 0.2.1-rc.5)
+
+- `probe_desktop_stream_patch.mjs`：17/17 PASS（`parseGfm → parseGfmWithMath`、`new IncrementalMarkdownParser(parseGfmWithMath)`
+  恰 1 处、旧引用 0 处、语法通过、幂等字节不变、改名合成命中、删完整工厂反例原样返回）。
+- `probe_stream_patch_verify.mjs`：31/31 PASS（Web 0.2.1-rc.5 真实 bundle 与 6 类反例）。
+- `node scripts/verify-patch.mjs --mode=element`：Web 补丁仍通过（`applied=true`、`streamApplied=true`、幂等）。
+- **桌面端实机装配与真机验收（2026-12-27，dsh 0.3.0-rc.5 / DeepSeek Harness app）**：
+  - 桌面 profile 建立 Junction + `cordis.patch.yml` 追加 `ext-render-perf` 后重启 DeepSeek Harness；
+  - CDP 回读 `window.__DSH_BOOT__` 的 57 项 application batch，`fetch('dsh-app://app/' + batch.url)`
+    组合包 6,659,867 字节：`new IncrementalMarkdownParser(parseGfmWithMath)` 存在、
+    `new IncrementalMarkdownParser(parseGfm)` 不存在，`parseGfm` / `parseGfmWithMath` 定义均保留；
+  - 在 Coding_tools 新建会话发送含 `$...$`、`\(...\)`、`$$...$$`、`\[...\]` 的提示，真实模型流式回答：
+    30ms 采样 261 条，streaming 期间 146 条样本，其中 10 条 streaming 中 `.katex > 0`（最大 9 个公式同时在渲染），
+    首条 `.katex` 出现在 streaming 开始后约 4.2s（t=7728ms，streaming t=3520ms 起），
+    全程 `.katex-error` 0、console error 0；
+  - 流式截图 `tests/proofs/desktop_stream_20261227-025357_1_live.png` 显示「深度求索中，用时 7 秒…」
+    时行内与块级公式已渲染、正文仍在流出（本地证据目录不随仓库分发）。
+
+### 已知边界（Known boundaries）
+
+- **桌面端仅流式实时公式补丁生效**：桌面端公式渲染函数（`renderTexToReact`）形态与 Web 的 `ks`
+  不同（模板字面量 + `(0, react_jsx_runtime.jsx)`），**公式结果缓存补丁（a2）在桌面端未适配**；
+  若强行套用会被锚点校验拒绝并原样返回。
+- **桌面端视口外渲染跳过样式未注入**：桌面端滚动体系自带虚拟化，本轮不注入 `content-visibility` 规则。
+- **桌面端诊断面板跳过注册**：0.3+ `slots.register` 为双参新接口，旧单参诊断面板不兼容（仅 Web 可用）。
+- **桌面端需重启生效**：桌面 Host 为 Electron 子进程，新插件需重启 DeepSeek Harness 后装配；
+  不依赖 `dev_inject_plugin`（该工具面向 Web Host）。
+- **```math 围栏守卫不变**：两端流式期间仍按代码块显示，消息流结束后再渲染为公式。
+
 ## [0.2.0] - 2026-12-26
 
 ### Added

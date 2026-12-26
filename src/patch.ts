@@ -12,17 +12,21 @@
  *   - 批量建 DOM（html 模式）：把「递归 createElement 出上百个 React 元素」换成
  *     「一个 <span style="display:contents" dangerouslySetInnerHTML>」。
  *
- * 补丁二：流式输出实时公式渲染（实测 2026-12-26，dsh 0.2.1-rc.5）
+ * 补丁二：流式输出实时公式渲染（实测 2026-12-26，dsh 0.2.1-rc.5 / 桌面端 0.3.0-rc.5）
+ *   Web 0.2.1-rc.5 的 index bundle 与桌面端 0.3.0-rc.5 的 primitives client.js
+ *   都存在同一结构：流式解析器工厂缺数学扩展、完成态解析器工厂齐全。
  *   流式输出时前端改用增量 markdown 解析器，只重解析末尾若干顶层节点；
  *   但它的解析器工厂只挂了 GFM 扩展，漏挂了数学语法扩展与 math mdast 扩展，
  *   导致流式期间 $...$ / $$...$$ / \(...\) / \[...\] 全部退化为纯文本，
  *   直到消息流结束切到完整解析器才渲染公式。
  *
  *   本补丁不改流式解析器自身的定义（它还被 extractMarkdownPlainText 复用，
- *   纯文本转换不认识 math 节点会丢公式），而是结构化定位「扩展列表为严格前缀」
+ *   纯文本转换不认识 math 节点会丢公式），而是结构化定位「扩展列表为超集」
  *   的两个同构解析器工厂（流式 → 完整），把唯一一处
  *   `new 增量解析器(流式工厂)` 调用点的参数替换为完整工厂。
  *   只替换括号内的参数名，流式 AST 与完成态完全一致。
+ *   （Web 0.2.x 是前缀包含；桌面端 0.3.x 的 mdastExtensions 是中间插入的
+ *    超集，故用多重子集判断而非前缀判断。）
  *
  *   不放开 ```math 围栏代码块的 streaming 守卫（流式期间仍按代码块显示）。
  *
@@ -226,11 +230,22 @@ function splitTopLevel(list: string): string[] | null {
   return items.filter((item) => item.length > 0)
 }
 
-/** 判断 short 是否为 long 的逐项前缀。 */
-function isListPrefix(short: string[], long: string[]): boolean {
-  if (short.length > long.length) return false
-  for (let i = 0; i < short.length; i++) {
-    if (short[i] !== long[i]) return false
+/**
+ * 判断 small 是否为 big 的多重子集（每个元素在 big 中出现的次数足够）。
+ *
+ * 不要求顺序/前缀：桌面端 dsh 0.3.x 的 mdastExtensions 把 mathFromMarkdown()
+ * 插在中间（[gfmFromMarkdown(), windowsPathDestinations()] →
+ * [gfmFromMarkdown(), mathFromMarkdown(), windowsPathDestinations()]），
+ * 前缀判断会漏配。
+ */
+function isListSubset(small: string[], big: string[]): boolean {
+  if (small.length > big.length) return false
+  const counts = new Map<string, number>()
+  for (const item of big) counts.set(item, (counts.get(item) ?? 0) + 1)
+  for (const item of small) {
+    const left = counts.get(item) ?? 0
+    if (left <= 0) return false
+    counts.set(item, left - 1)
   }
   return true
 }
@@ -295,15 +310,16 @@ export function applyStreamMathPatch(source: string): StreamPatchResult {
     return { code: source, applied: false, reason: 'stream-parser-anchor-not-found' }
   }
 
-  // 配对：同 inner/outer，完整工厂 extensions 严格更长且两个列表均为前缀。
+  // 配对：同 inner/outer，完整工厂两个列表均为流式工厂的超集且总项数严格更多。
+  // 兼容不同版本：Web 0.2.x 的列表是前缀包含；桌面端 0.3.x 的 mdastExtensions 是中间插入。
   const pairs: Array<{ stream: ParserFactory; full: ParserFactory }> = []
   for (const a of factories) {
     const fullMatches: ParserFactory[] = []
     for (const b of factories) {
       if (a === b) continue
       if (a.inner !== b.inner || a.outer !== b.outer) continue
-      if (b.exts.length <= a.exts.length) continue
-      if (!isListPrefix(a.exts, b.exts) || !isListPrefix(a.mdasts, b.mdasts)) continue
+      if (b.exts.length + b.mdasts.length <= a.exts.length + a.mdasts.length) continue
+      if (!isListSubset(a.exts, b.exts) || !isListSubset(a.mdasts, b.mdasts)) continue
       fullMatches.push(b)
     }
     if (fullMatches.length === 1) {

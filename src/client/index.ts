@@ -97,20 +97,44 @@ function buildPanel(): HTMLElement {
 
 /**
  * 客户端入口。
+ *
+ * 诊断面板按旧版（单参）slots.register 接口编写；桌面端 dsh 0.3+ 的
+ * slots.register(options, component) 为双参新接口，直接按旧接口调用会注册出
+ * component 为 undefined 的条目。这里做能力检测 + 异常兜底：不兼容时安静跳过，
+ * 绝不阻断客户端启动（流式实时公式补丁在 host 端生效，与本面板无关）。
+ *
  * @param ctx - 客户端 cordis 上下文。
  */
 export function apply(ctx: ClientContext): void {
-  ctx.effect(() => ctx.slots.inject('settings.plugin.item', () =>
-    ctx.slots.register({
-      name: 'settings.plugin.item',
-      id: PANEL_ID,
-      key: PANEL_ID,
-      label: () => '渲染性能',
-      component: () => ({
-        render() {
-          return buildPanel()
-        },
+  try {
+    const slots = (ctx as unknown as { slots?: { inject?: unknown; register?: unknown } } | undefined)?.slots
+    if (
+      ctx === undefined || ctx === null || typeof ctx.effect !== 'function' ||
+      slots === undefined || slots === null ||
+      typeof slots.inject !== 'function' || typeof slots.register !== 'function'
+    ) {
+      console.info('[dsh-render-perf] 当前客户端无兼容 slots 服务，跳过诊断面板注册')
+      return
+    }
+    // dsh 0.3+（桌面端）：register(options, component) 双参新接口，本面板不兼容，跳过。
+    if ((slots.register as (...args: unknown[]) => unknown).length >= 2) {
+      console.info('[dsh-render-perf] 当前客户端 slots 为双参新接口，跳过旧版诊断面板注册')
+      return
+    }
+    ctx.effect(() => ctx.slots.inject('settings.plugin.item', () =>
+      ctx.slots.register({
+        name: 'settings.plugin.item',
+        id: PANEL_ID,
+        key: PANEL_ID,
+        label: () => '渲染性能',
+        component: () => ({
+          render() {
+            return buildPanel()
+          },
+        }),
       }),
-    }),
-  ), 'dsh-render-perf: settings panel')
+    ), 'dsh-render-perf: settings panel')
+  } catch (error) {
+    console.warn('[dsh-render-perf] 诊断面板注册失败（已忽略）:', error)
+  }
 }

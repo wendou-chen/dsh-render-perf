@@ -1,7 +1,7 @@
 {
   "name": "@dsh-external/dsh-render-perf",
-  "version": "0.2.0",
-  "description": "DSH Web 公式渲染性能治理：运行时注入公式渲染结果缓存 + 流式输出实时公式渲染（不修改安装目录）+ 视口外渲染跳过",
+  "version": "0.3.0",
+  "description": "DSH Web/桌面端 公式渲染性能治理：运行时注入公式渲染结果缓存 + 流式输出实时公式渲染（不修改安装目录）+ 视口外渲染跳过",
   "type": "module",
   "main": "./lib/index.js",
   "types": "./lib/types/index.d.ts",
@@ -9,7 +9,7 @@
     "lib"
   ],
   "engines": {
-    "dsh": ">=0.2.1-rc.2 <0.3.0"
+    "dsh": ">=0.2.1-rc.2 <0.4.0"
   },
   "author": "wendou-chen",
   "license": "MIT",

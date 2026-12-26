@@ -18,7 +18,7 @@ import { dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import z from '@deepseek-ai/schemastery'
-import { applyPatch } from './patch.js'
+import { applyPatch, applyStreamMathPatch } from './patch.js'
 import { injectStyles, STYLE_ID } from './styles.js'
 
 /** 稳定插件名。 */
@@ -29,6 +29,27 @@ let activeRouteDispose: (() => void) | null = null
 
 /** 当前已注册的资产路由路径（apply 阶段同步守卫）。 */
 let activeRoutePath: string | null = null
+
+/** 桌面端（dsh 0.3+）客户端组合包里的公式渲染核心包。 */
+const DESKTOP_PRIMITIVES_ID = '@deepseek-ai/dsh-client-ui-primitives'
+
+/** 桌面端 /plugins 路由前缀：比 client-modules 的 /plugins 更长，按最长前缀优先命中。 */
+const DESKTOP_PLUGINS_ROUTE = '/plugins/'
+
+/** 桌面端路由模块级幂等守卫（live reload 下 apply 可能被重复调用）。 */
+let activeDesktopRoute = false
+let activeDesktopDispose: (() => void) | null = null
+
+/**
+ * 是否运行在 DeepSeek Harness 桌面端的 Host 子进程里。
+ * 桌面主进程 spawn 的入口固定为 <runtime>/node_modules/@deepseek-ai/dsh-desktop-host/lib/index.js。
+ * @returns 桌面端 Host 进程返回 true。
+ */
+function isDesktopHostProcess(): boolean {
+  return process.argv.some(
+    (argv) => typeof argv === 'string' && /dsh-desktop-host[\\/]lib[\\/]index\.js$/.test(argv),
+  )
+}
 
 /** 需要 webServer 服务就绪后才 apply。 */
 export const inject = ['webServer']
@@ -116,6 +137,112 @@ function resolveDistDir(config: Partial<ConfigShape>): string | undefined {
 }
 
 /**
+ * 桌面端（DeepSeek Harness app，dsh 0.3.x）：前端不是单个 `/assets/index-*.js`，
+ * 而是 Electron 主进程从 app.asar 直出 index 与 /assets，客户端代码由 client-modules
+ * 以 `/plugins/??<id>/client.js,...&rev=...` 组合包经 Host 的 webServer 下发。
+ * 公式渲染器位于 @deepseek-ai/dsh-client-ui-primitives 的 lib/client.js
+ * （解析器工厂与 Web 端同构：流式 parseGfm / 完成态 parseGfmWithMath）。
+ *
+ * 注册比 `/plugins` 更长的前缀路由 `/plugins/`（webServer 最长前缀优先命中），
+ * 仅对含 primitives 的组合包响应应用流式实时公式补丁，其余请求原样委托 fetchBundle。
+ * @param ctx - cordis 上下文（含 webServer 服务）。
+ * @param logger - 插件日志器。
+ */
+function installDesktopClientPatch(ctx: any, logger: LoggerLike): void {
+  ctx.inject(['clientModules'], (inner: any) => {
+    try {
+      const cm = inner.clientModules
+      if (cm === undefined || cm === null || typeof cm.graph !== 'function' || typeof cm.fetchBundle !== 'function') {
+        logger.warn?.('[dsh-render-perf] 桌面端 clientModules 服务不可用，流式实时公式补丁跳过')
+        return
+      }
+      const graph = cm.graph()
+      const batches: any[] = Array.isArray(graph?.batches) ? graph.batches : []
+      const hasPrimitives = batches.some(
+        (batch) => Array.isArray(batch?.entries) && batch.entries.includes(DESKTOP_PRIMITIVES_ID),
+      )
+      if (!hasPrimitives) {
+        logger.info?.('[dsh-render-perf] 客户端组合包不含 ' + DESKTOP_PRIMITIVES_ID + '，不注册桌面端补丁路由')
+        return
+      }
+      if (activeDesktopRoute) {
+        logger.info?.('[dsh-render-perf] 桌面端 ' + DESKTOP_PLUGINS_ROUTE + ' 路由已由前一次 apply 接管，跳过重复注册')
+        return
+      }
+
+      /**
+       * `/plugins/` 前缀路由处理器：默认原样委托 clientModules.fetchBundle，
+       * 仅对包含 primitives 客户端模块的组合包响应做流式解析器补丁。
+       * @param request - Fetch Request（由 webServer serveResource 构造）。
+       * @returns 原始或改写后的 Response。
+       */
+      const resource = async (request: any): Promise<Response> => {
+        const response = await cm.fetchBundle(request)
+        if (response.status !== 200) return response
+        let decoded = String(request?.url ?? '')
+        try {
+          decoded = decodeURIComponent(decoded)
+        } catch { /* 保留原串 */ }
+        if (!decoded.includes('dsh-client-ui-primitives/client.js')) return response
+        let text: string | undefined
+        try {
+          const body = await response.text()
+          text = body
+          const patched = applyStreamMathPatch(body)
+          const headers = new Headers(response.headers)
+          headers.delete('content-length')
+          if (!patched.applied || patched.code === body) {
+            logger.info?.('[dsh-render-perf] 桌面端组合包未应用流式补丁（' + String(patched.reason) + '）')
+            return new Response(body, { status: 200, headers })
+          }
+          const how = patched.reason === 'stream-parser-already-patched'
+            ? '已存在'
+            : ('已重定向 ' + String(patched.streamParser) + ' → ' + String(patched.fullParser))
+          logger.info?.('[dsh-render-perf] 桌面端组合包流式实时公式补丁生效（' + how + '）')
+          return new Response(patched.code, { status: 200, headers })
+        } catch (error) {
+          logger.warn?.('[dsh-render-perf] 桌面端组合包补丁失败，回退原样响应: ' + String(error))
+          if (text !== undefined) {
+            return new Response(text, { status: 200, headers: response.headers })
+          }
+          return response
+        }
+      }
+
+      let dispose: (() => void) | null = null
+      try {
+        dispose = inner.webServer.register({
+          kind: 'prefix',
+          path: DESKTOP_PLUGINS_ROUTE,
+          auth: 'anonymous',
+          resource,
+        })
+        activeDesktopRoute = true
+        activeDesktopDispose = dispose
+        logger.info?.('[dsh-render-perf] 已接管桌面端 ' + DESKTOP_PLUGINS_ROUTE + ' 前缀路由（组合包流式实时公式）')
+      } catch (error) {
+        if (String(error).includes('duplicate prefix route')) {
+          logger.info?.('[dsh-render-perf] 桌面端路由已被占用，跳过: ' + DESKTOP_PLUGINS_ROUTE)
+          activeDesktopRoute = true
+          return
+        }
+        throw error
+      }
+      inner.effect(() => () => {
+        if (activeDesktopDispose === dispose) {
+          activeDesktopDispose = null
+          activeDesktopRoute = false
+        }
+        dispose?.()
+        logger.info?.('[dsh-render-perf] 已释放桌面端 ' + DESKTOP_PLUGINS_ROUTE + ' 路由')
+      }, 'dsh-render-perf: desktop client-modules patch route')
+    } catch (error) {
+      logger.warn?.('[dsh-render-perf] 桌面端补丁安装失败（已忽略）: ' + String(error))
+    }
+  })
+}
+
+/**
  * 插件入口。
  * @param ctx - cordis 上下文（含 webServer 服务）。
  * @param config - 插件配置。
@@ -125,6 +252,13 @@ export function apply(ctx: any, config: Partial<ConfigShape> = {}): void {
 
   if (config.enabled === false) {
     logger.info?.('[dsh-render-perf] 已禁用，未注册任何路由')
+    return
+  }
+
+  // 桌面端（DeepSeek Harness app / dsh 0.3+）：/assets 与 index 由 Electron 从 app.asar 直出，
+  // 公式渲染器在 client-modules 的 /plugins 组合包里，走独立接管路径。
+  if (isDesktopHostProcess()) {
+    installDesktopClientPatch(ctx, logger)
     return
   }
 
