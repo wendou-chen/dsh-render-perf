@@ -2,7 +2,7 @@
  * @dsh-external/dsh-render-perf —— host 端。
  *
  * 职责：在不修改 npm 安装目录任何文件的前提下，拦截 DSH Web 前端 JS 资产的
- * HTTP 响应，在响应流中注入「公式渲染结果缓存」补丁（见 ./patch.ts）。
+ * HTTP 响应，在响应流中注入「公式渲染结果缓存 + 流式实时公式渲染」补丁（见 ./patch.ts）。
  *
  * 技术依据（已核对 dsh 0.1.6-alpha.1 源码）：
  *   - @deepseek-ai/dsh-host-webserver 的 match() 先查 exact 表、再走 fallback；
@@ -138,7 +138,7 @@ export function apply(ctx: any, config: Partial<ConfigShape> = {}): void {
     }
   }, 'dsh-render-perf: viewport render skip styles')
 
-  // ② 公式渲染缓存：拦截前端 JS 资产响应（下面继续）
+  // ② 公式渲染缓存 + 流式实时公式渲染：拦截前端 JS 资产响应（下面继续）
   const distDir = resolveDistDir(config)
   if (distDir === undefined) {
     logger.warn?.('[dsh-render-perf] 未能定位 dsh-web-frontend/dist，插件不生效（可用 distDir 配置项手动指定）')
@@ -174,7 +174,12 @@ export function apply(ctx: any, config: Partial<ConfigShape> = {}): void {
     const result = applyPatch(raw, { mode: config.mode ?? 'element' })
     if (result.applied) {
       const how = result.reason === 'already-patched' ? '已存在补丁标记' : ('命中函数 ' + String(result.functionName))
-      logger.info?.('[dsh-render-perf] 公式渲染缓存补丁已注入 ' + assetName + '（' + how + '）')
+      const streamHow = result.streamApplied
+        ? ('流式解析器 ' + String(result.streamParser) + ' → ' + String(result.fullParser) +
+          (result.streamReason === 'stream-parser-already-patched' ? '（已存在）' : '（已重定向）'))
+        : ('未应用（' + String(result.streamReason ?? '-') + '）')
+      logger.info?.('[dsh-render-perf] 渲染性能补丁已注入 ' + assetName +
+        '（公式缓存：' + how + '；流式实时公式：' + streamHow + '）')
     } else {
       logger.warn?.('[dsh-render-perf] 补丁未应用（' + String(result.reason) + '），已回退为原样返回前端产物')
     }

@@ -8,3 +8,7 @@ Thumbs.db
 
 # 本机环境专属笔记（不随仓库分发）
 NOTES.local.md
+
+# 本地调研与验证证据（不随仓库分发）
+research/
+tests/
